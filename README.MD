@@ -38,13 +38,20 @@ KallistiOS installation (`$(KOS_BASE)`).
 Then, inside the libdreamroq folder, simply type
 `make`
 
-To install the static library and headers into your KOS tree, type
+To install the library into your KOS sysroot (like `sh4zam`), type
 `make install`
 
-This copies `include/dreamroqlib.h` to
-`$(KOS_BASE)/addons/include/dreamroq/` and `libdreamroq.a` to
-`$(KOS_BASE)/addons/lib/dreamcast/`. Use `make uninstall` to remove them, or
-override the destination with `PREFIX` (defaults to `$(KOS_BASE)/addons`).
+This symlinks `build/libdreamroq.a` to
+`$(KOS_SYSROOT)/lib/libdreamroq.a` and the `include/` folder to
+`$(KOS_SYSROOT)/include/dreamroq/`, so `dreamroqlib.h` is found as
+`<dreamroq/dreamroqlib.h>` with no extra include/library paths. On older
+KallistiOS versions without a sysroot (`KOS_SYSROOT` unset, pre-2.2.3), it
+falls back to the equivalent `$(KOS_PORTS)/lib/` and
+`$(KOS_PORTS)/include/dreamroq/` locations. Use `make uninstall` to remove
+the links (do this before deleting or moving this tree, as the links point
+back into it), `make reinstall` to redo the install, or override the
+destination with `PREFIX` (defaults to `$(KOS_SYSROOT)`, or `$(KOS_PORTS)`
+on older KOS).
 
 You'll be able to include and link the library using
  `#include <dreamroq/dreamroqlib.h>` and `-ldreamroq`
