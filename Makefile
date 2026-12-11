@@ -8,13 +8,13 @@ TARGET = build/libdreamroq.a
 BUILD  = build
 
 # List all of your C files here
-SRCS  = dreamroq-player.c dreamroqlib.c
-SRCS += libdcmc/timer.c
-SRCS += libdcmc/roq_audio.c
-SRCS += libdcmc/snddrv.c
+SRCS  = src/dreamroq-player.c src/dreamroqlib.c
+SRCS += src/libdcmc/timer.c
+SRCS += src/libdcmc/roq_audio.c
+SRCS += src/libdcmc/snddrv.c
 
 #AICA Audio Driver
-KOS_CFLAGS += -I. -Ilibdcmc/
+KOS_CFLAGS += -Iinclude -Isrc/libdcmc/
 
 OBJS = $(SRCS:%.c=$(BUILD)/%.o)
 

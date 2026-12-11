@@ -22,14 +22,18 @@ refactors or wholesale reformatting.
 | Path | Purpose |
 | --- | --- |
 | `include/dreamroqlib.h` | Public API: `roq_play()`, callback typedefs, `ROQ_*` error codes, default KOS callbacks. |
-| `dreamroqlib.c` | Core RoQ decoder / playback engine: chunk parsing, YUV→RGB565 codebook unpacking, vector-quantization (VQ) frame decode, DPCM audio decode. Depends only on stdio/stdlib/string. |
-| `dreamroq-player.c` | Default KOS callbacks: PVR texture rendering (`roq_render_cb`), AICA audio streaming thread (`roq_audio_cb`, `snd_thd`), Maple controller quit check (`roq_quit_cb`, START button), and cleanup helpers (`roq_free_texture`, `roq_free_audio`, `free_variables`). Compiled **into** `libdreamroq.a`, not a standalone binary. |
-| `libdcmc/timer.c`, `libdcmc/dc_timer.h` | Hardware timer + frame-rate regulation (`dc_get_time`, `frame_delay`). |
-| `libdcmc/snddrv.c`, `libdcmc/snddrv.h` | AICA sound driver glue (from Dreamcast Media Center) between the PCM buffer and KOS SPU streaming. |
-| `libdcmc/roq_audio.c` | Renamed copy of the old KOS `snd_stream.c` (`roq_snd_stream_*` symbols). See the namespace warning below. |
-| `libdcmc/arm/aica_cmd_iface.h` | AICA command interface types, included by `roq_audio.c`. |
-| `samples/basic/` | Minimal sample program (`basic.c`) using the default callbacks and a romdisk-packaged `video.roq`. |
-| `romdisk/test.roq` | Sample `.roq` file at repo root (not wired into the sample build). |
+| `src/dreamroqlib.c` | Core RoQ decoder / playback engine: chunk parsing, YUV→RGB565 codebook unpacking, vector-quantization (VQ) frame decode, DPCM audio decode. Depends only on stdio/stdlib/string. |
+| `src/dreamroq-player.c` | Default KOS callbacks: PVR texture rendering (`roq_render_cb`), AICA audio streaming thread (`roq_audio_cb`, `snd_thd`), Maple controller quit check (`roq_quit_cb`, START button), and cleanup helpers (`roq_free_texture`, `roq_free_audio`, `free_variables`). Compiled **into** `libdreamroq.a`, not a standalone binary. |
+| `src/libdcmc/timer.c`, `src/libdcmc/dc_timer.h` | Hardware timer + frame-rate regulation (`dc_get_time`, `frame_delay`). |
+| `src/libdcmc/snddrv.c`, `src/libdcmc/snddrv.h` | AICA sound driver glue (from Dreamcast Media Center) between the PCM buffer and KOS SPU streaming. |
+| `src/libdcmc/roq_audio.c` | Renamed copy of the old KOS `snd_stream.c` (`roq_snd_stream_*` symbols). See the namespace warning below. |
+| `src/libdcmc/arm/aica_cmd_iface.h` | AICA command interface types, included by `roq_audio.c`. |
+| `src/dreamroq-sdl.c`, `include/dreamroq-sdl.h` | PC/SDL2 backend with the same default callback names as the DC player; host builds only, not compiled into the Dreamcast library. |
+| `samples/basic/` | Minimal Dreamcast sample program (`basic.c`) using the default callbacks and a romdisk-packaged `video.roq`. |
+| `samples/sdl/` | Minimal PC sample player (`sdlplayer`) using the SDL backend. |
+| `samples/unix/` | Dependency-free host test tool (`roqtest`: PPM/WAV dump + stats) and the malformed-input generator for regressions. |
+| `Makefile.host` | PC build (no KOS needed): `make -f Makefile.host [test\|asan]`. Outputs go to `build-host/`. |
+| `tests/fixtures/test.roq` | Host-test fixture `.roq` (512x256, no audio); not wired into any romdisk build. |
 
 ## Prerequisites
 
@@ -39,7 +43,7 @@ refactors or wholesale reformatting.
   the Dreamcast toolchain (`kos-cc`, `kos-ar`, `KOS_MAKE`, `KOS_LOADER`,
   `KOS_GENROMFS`, ...).
 - There is no host/Unix build in this repo and no CI. Do not assume
-  plain `gcc` can build it: `dreamroq-player.c` and `libdcmc/` use
+  plain `gcc` can build it: `src/dreamroq-player.c` and `src/libdcmc/` use
   KOS/Dreamcast headers (`<dc/pvr.h>`, `<dc/maple.h>`, `<kos/thread.h>`,
   `<dc/sound/...>`, `<arch/timer.h>`, ...).
 - If `KOS_BASE` is unset or `kos-cc` is not on `PATH`, say so explicitly
@@ -85,7 +89,7 @@ make clean        # remove build/ and output.bin
 ## Architecture and data flow
 
 `roq_play(filename, loop, render_cb, audio_cb, quit_cb)` in
-`dreamroqlib.c` is the entry point:
+`src/dreamroqlib.c` is the entry point:
 
 1. Verifies the RoQ signature chunk (`0x1084`, size `0xFFFFFFFF`).
 2. Iterates chunks (8-byte header: id, size, arg — all little-endian):
@@ -106,16 +110,16 @@ make clean        # remove build/ and output.bin
    `roq_free_texture()`, `roq_free_audio()`, `free_variables()`
    before returning an `ROQ_*` status code (0 = `ROQ_SUCCESS`).
 
-The default callbacks in `dreamroq-player.c` (used by the sample):
+The default callbacks in `src/dreamroq-player.c` (used by the sample):
 
 - `roq_render_cb`: uploads frames as non-twiddled RGB565 PVR textures
   (double-buffered), paces playback at a hardcoded 25 FPS via
-  `frame_delay()` from `libdcmc/timer.c`.
+  `frame_delay()` from `src/libdcmc/timer.c`.
 - `roq_audio_cb`: lazily allocates a 1 MiB PCM ring buffer, starts the
   AICA driver at a hardcoded 22050 Hz, and spawns `snd_thd`, which
   copies PCM into `snddrv.pcm_buffer` under a mutex as the AICA
   driver requests buffers (`SNDDRV_STATUS_NEEDBUF`/`HAVEBUF`
-  handshake in `libdcmc/snddrv.h`).
+  handshake in `src/libdcmc/snddrv.h`).
 
 ## Coding conventions (observed)
 
@@ -148,9 +152,9 @@ The default callbacks in `dreamroq-player.c` (used by the sample):
 - **Symbol namespace collisions with modern KOS.** Git history shows
   repeated breakage from this vendored code clashing with KOS core
   symbols (e.g. `snd_stream_*`). The fixes prefix these symbols with
-  `roq_` (`roq_snd_stream_*` in `libdcmc/roq_audio.c`/`snddrv.c`,
+  `roq_` (`roq_snd_stream_*` in `src/libdcmc/roq_audio.c`/`snddrv.c`,
   local typedefs like `roq_snd_stream_hnd_t`). Never reintroduce
-  generic KOS-sounding global names from `libdcmc/`; keep new helpers
+  generic KOS-sounding global names from `src/libdcmc/`; keep new helpers
   file-local (`static`) or `roq_`-prefixed.
 - **Build with modern KOS**: standard `_t` types (`uint32_t`, ...),
   current controller/timer APIs. Don't revert to deprecated KOS APIs
@@ -171,17 +175,18 @@ The default callbacks in `dreamroq-player.c` (used by the sample):
 - Loop restart relies on `fseek(f, 8, SEEK_SET)` rather than
   close/reopen, working around a KOS 1.2.0 EOF-flag bug (see comment
   in `roq_play`); the commented-out reopen code is intentional.
-- Playback state is global/static (`roq_audio` in `dreamroqlib.c`,
-  texture/PCM globals in `dreamroq-player.c`): concurrent or
+- Playback state is global/static (`roq_audio` in `src/dreamroqlib.c`,
+  texture/PCM globals in `src/dreamroq-player.c`): concurrent or
   reentrant `roq_play` calls are not supported.
 - `#ifdef FPSGRAPH` in `roq_play` is an empty stub — ignore it.
-- `README.MD` mentions a Unix sample testing utility from the
-  upstream project; it does **not** exist in this repository. Don't
-  look for it or invent a host build without being asked.
+- The host/PC build exists now (`Makefile.host`, `samples/unix/roqtest.c`,
+  `samples/sdl/`, `src/dreamroq-sdl.c`): it tests the portable core on a PC
+  without KOS. The Dreamcast build remains the root `Makefile`.
 
 ## Testing / verification
 
-There are no automated tests and no CI. Verification means:
+Host tests exist (`make -f Makefile.host test` and `asan`; there is
+no CI). Dreamcast verification means:
 
 1. `make` succeeds with a real KOS toolchain (see Prerequisites — if
    unavailable, state that the build was not run).
@@ -192,7 +197,7 @@ There are no automated tests and no CI. Verification means:
    bad signature, oversized chunk, quit requested before the first
    `RoQ_INFO` chunk, and looped playback — these paths are exactly
    where the early-exit heap-corruption bug lived.
-4. Use `romdisk/test.roq` or `samples/basic/romdisk/video.roq` as
+4. Use `tests/fixtures/test.roq` or `samples/basic/romdisk/video.roq` as
    smoke-test inputs; generate additional ones with the FFmpeg
    command above.
 

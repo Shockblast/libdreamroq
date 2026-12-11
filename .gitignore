@@ -3,5 +3,6 @@
 *.elf
 *.img
 build/
+build-host/
 romdisk/
 .vscode/

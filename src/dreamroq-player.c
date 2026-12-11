@@ -16,7 +16,7 @@
 #include <kos/mutex.h>
 #include <kos/thread.h>
 
-#include "include/dreamroqlib.h"
+#include "dreamroqlib.h"
 
 #include "dc_timer.h"
 #include "snddrv.h"
@@ -209,7 +209,7 @@ int roq_set_size(int width, int height) {
     return ROQ_SUCCESS;
 }
 
- int roq_quit_cb(){
+ int roq_quit_cb(void){
     maple_device_t *cont;
     cont = maple_enum_type(0, MAPLE_FUNC_CONTROLLER);
 
@@ -218,13 +218,13 @@ int roq_set_size(int width, int height) {
     return (state->buttons & CONT_START);
 }
 
-int roq_free_texture(){
+int roq_free_texture(void){
   pvr_mem_free(textures[0]);
   pvr_mem_free(textures[1]);
   return ROQ_SUCCESS;
 }
 
-int free_variables() {
+int free_variables(void) {
   current_frame = 0;
   graphics_initialized = 0;
   frame = 0;
@@ -233,7 +233,7 @@ int free_variables() {
   return 0;
 }
 
- int roq_free_audio() {
+ int roq_free_audio(void) {
   if(audio_init)
   {
     snddrv.dec_status = SNDDEC_STATUS_DONE;  /* Singal audio thread to stop */

@@ -1,0 +1,110 @@
+# Host (PC) build: no KallistiOS required.
+#
+#   make -f Makefile.host            # roqtest + sdlplayer + host library
+#   make -f Makefile.host test       # decode checks + malformed inputs
+#   make -f Makefile.host asan       # same, under ASan/UBSan
+#   make -f Makefile.host clean
+#
+# The Dreamcast build is the root Makefile (requires KOS_BASE); this
+# file is intentionally separate so host work never interferes with it.
+
+CC      ?= cc
+AR      ?= ar
+CFLAGS  ?= -O2 -std=c99 -Wall -Wextra
+CPPFLAGS += -Iinclude
+
+BUILD   := build-host
+ROQTEST := $(BUILD)/roqtest
+SDLPLAYER := $(BUILD)/sdlplayer
+HOSTLIB := $(BUILD)/libdreamroq.a
+PREFIX  ?= /usr/local
+
+SDL_CFLAGS := $(shell pkg-config --cflags sdl2 2>/dev/null)
+SDL_LIBS   := $(shell pkg-config --libs sdl2 2>/dev/null || echo -lSDL2)
+
+.PHONY: all test asan clean install help
+
+all: $(ROQTEST) $(SDLPLAYER) $(HOSTLIB)
+
+help:
+	@echo "targets: all (roqtest, sdlplayer, libdreamroq.a), test, asan, install, clean"
+
+$(BUILD):
+	mkdir -p $(BUILD)
+
+$(ROQTEST): samples/unix/roqtest.c src/dreamroqlib.c include/dreamroqlib.h | $(BUILD)
+	$(CC) $(CFLAGS) $(CPPFLAGS) -o $@ samples/unix/roqtest.c src/dreamroqlib.c
+
+$(SDLPLAYER): samples/sdl/main.c src/dreamroq-sdl.c include/dreamroq-sdl.h src/dreamroqlib.c include/dreamroqlib.h | $(BUILD)
+	@$(CC) $(CFLAGS) $(SDL_CFLAGS) -E -include SDL.h - </dev/null >/dev/null 2>&1 || { \
+		echo "SDL2 headers not found: install libsdl2-dev, or build only \$$ROQTEST (make -f Makefile.host $(ROQTEST))"; exit 1; }
+	$(CC) $(CFLAGS) $(CPPFLAGS) $(SDL_CFLAGS) -o $@ samples/sdl/main.c src/dreamroq-sdl.c src/dreamroqlib.c $(SDL_LIBS)
+
+# Embedder archive: the portable core only (no SDL/player objects), so
+# applications with their own callbacks depend on libc alone.
+$(HOSTLIB): src/dreamroqlib.c include/dreamroqlib.h | $(BUILD)
+	$(CC) $(CFLAGS) $(CPPFLAGS) -c src/dreamroqlib.c -o $(BUILD)/dreamroqlib.o
+	$(AR) rcs $@ $(BUILD)/dreamroqlib.o
+
+# Install the embedder archive + headers under $(PREFIX) (default
+# /usr/local) in the same layout as the Dreamcast sysroot install:
+# lib/libdreamroq.a and include/dreamroq/*.h, linkable with -ldreamroq.
+install: $(HOSTLIB)
+	mkdir -p $(PREFIX)/lib $(PREFIX)/include/dreamroq
+	cp $(HOSTLIB) $(PREFIX)/lib/libdreamroq.a
+	cp include/dreamroqlib.h include/dreamroq-sdl.h $(PREFIX)/include/dreamroq/
+
+# Decode the bundled samples and run the malformed-input regressions.
+# The malformed runs are expected to fail with specific ROQ_* codes;
+# the leading "-" keeps make from stopping on their non-zero exit.
+test: all
+	$(ROQTEST) tests/fixtures/test.roq > $(BUILD)/test.out
+	grep -q "rc=ROQ_SUCCESS(0) frames=305 512x256" $(BUILD)/test.out
+	$(ROQTEST) samples/basic/romdisk/video.roq > $(BUILD)/video.out
+	grep -q "rc=ROQ_SUCCESS(0) frames=90 512x512" $(BUILD)/video.out
+	grep -q "audio_bytes=264600" $(BUILD)/video.out
+	$(ROQTEST) --wav $(BUILD)/video.wav samples/basic/romdisk/video.roq > /dev/null
+	python3 -c "import wave; w = wave.open('$(BUILD)/video.wav'); assert w.getframerate() == 22050 and w.getnchannels() == 2 and w.getnframes() == 66150, (w.getframerate(), w.getnchannels(), w.getnframes()); w.close()"
+	$(ROQTEST) --pull tests/fixtures/test.roq > $(BUILD)/test-pull.out
+	diff $(BUILD)/test.out $(BUILD)/test-pull.out
+	$(ROQTEST) --pull --wav $(BUILD)/video-pull.wav samples/basic/romdisk/video.roq > $(BUILD)/video-pull.out
+	diff $(BUILD)/video.out $(BUILD)/video-pull.out
+	cmp $(BUILD)/video.wav $(BUILD)/video-pull.wav
+	mkdir -p $(BUILD)/ppm
+	$(ROQTEST) --max-frames 3 --ppm $(BUILD)/ppm tests/fixtures/test.roq > /dev/null
+	test $$(ls $(BUILD)/ppm/frame*.ppm | wc -l) -eq 3
+	python3 samples/unix/make_repro_files.py $(BUILD)/repro
+	-$(ROQTEST) $(BUILD)/repro/trunc.roq > $(BUILD)/trunc.out 2>&1
+	grep -q "rc=ROQ_FILE_READ_FAILURE(2)" $(BUILD)/trunc.out
+	-$(ROQTEST) $(BUILD)/repro/bigchunk.roq > $(BUILD)/bigchunk.out 2>&1
+	grep -q "rc=ROQ_CHUNK_TOO_LARGE(3)" $(BUILD)/bigchunk.out
+	-$(ROQTEST) $(BUILD)/repro/badfcc.roq > $(BUILD)/badfcc.out 2>&1
+	grep -q "rc=ROQ_BAD_VQ_STREAM(7)" $(BUILD)/badfcc.out
+	-$(ROQTEST) $(BUILD)/repro/bigaudio.roq > $(BUILD)/bigaudio.out 2>&1
+	grep -q "rc=ROQ_CHUNK_TOO_LARGE(3)" $(BUILD)/bigaudio.out
+	SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy timeout 60 $(SDLPLAYER) --fps 1000 --max-frames 10 samples/basic/romdisk/video.roq > $(BUILD)/sdl.out
+	grep -q "rc=0 frames=10" $(BUILD)/sdl.out
+	@echo "host tests passed"
+
+# Same inputs under AddressSanitizer + UndefinedBehaviorSanitizer.
+# Leak detection proves the oversized-chunk path cleans up; the FCC
+# and audio cases prove no out-of-bounds access on malformed streams.
+asan: | $(BUILD)
+	$(CC) $(CFLAGS) -g -fsanitize=address,undefined $(CPPFLAGS) -o $(BUILD)/roqtest-asan samples/unix/roqtest.c src/dreamroqlib.c
+	ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 $(BUILD)/roqtest-asan tests/fixtures/test.roq > /dev/null
+	ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 $(BUILD)/roqtest-asan samples/basic/romdisk/video.roq > /dev/null
+	ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 $(BUILD)/roqtest-asan --pull tests/fixtures/test.roq > /dev/null
+	ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 $(BUILD)/roqtest-asan --pull samples/basic/romdisk/video.roq > /dev/null
+	python3 samples/unix/make_repro_files.py $(BUILD)/repro
+	-ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 $(BUILD)/roqtest-asan $(BUILD)/repro/trunc.roq > $(BUILD)/asan-trunc.out 2>&1
+	grep -q "rc=ROQ_FILE_READ_FAILURE(2)" $(BUILD)/asan-trunc.out
+	-ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 $(BUILD)/roqtest-asan $(BUILD)/repro/bigchunk.roq > $(BUILD)/asan-bigchunk.out 2>&1
+	grep -q "rc=ROQ_CHUNK_TOO_LARGE(3)" $(BUILD)/asan-bigchunk.out
+	-ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 $(BUILD)/roqtest-asan $(BUILD)/repro/badfcc.roq > $(BUILD)/asan-badfcc.out 2>&1
+	grep -q "rc=ROQ_BAD_VQ_STREAM(7)" $(BUILD)/asan-badfcc.out
+	-ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 $(BUILD)/roqtest-asan $(BUILD)/repro/bigaudio.roq > $(BUILD)/asan-bigaudio.out 2>&1
+	grep -q "rc=ROQ_CHUNK_TOO_LARGE(3)" $(BUILD)/asan-bigaudio.out
+	@echo "sanitizer tests passed"
+
+clean:
+	rm -rf $(BUILD)
